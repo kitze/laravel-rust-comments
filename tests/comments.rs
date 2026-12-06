@@ -1110,3 +1110,111 @@ async fn paginates_reports_and_handles_deleted_account_authors(
 
     Ok(())
 }
+
+#[test]
+fn reaction_counts_saturate_and_cursor_rejects_out_of_range_timestamps_and_config_caps_body_len() {
+    // Overflow safety on representable i64 extremes.
+    let maxed = update_reaction_counts(
+        &[ReactionCount {
+            emoji: "👍".into(),
+            count: i64::MAX,
+        }],
+        None,
+        Some("👍"),
+    );
+    assert_eq!(maxed.len(), 1);
+    assert_eq!(maxed[0].count, i64::MAX);
+
+    let mined = update_reaction_counts(
+        &[ReactionCount {
+            emoji: "👍".into(),
+            count: i64::MIN,
+        }],
+        Some("👍"),
+        None,
+    );
+    assert!(mined.is_empty());
+
+    // Pre-1970 cursor timestamps (including <4713 BC outside PostgreSQL TIMESTAMP bounds) are rejected cleanly.
+    let ancient_ts: Timestamp = "-005000-01-01T00:00:00Z".parse().unwrap();
+    let ancient_token = encode_cursor(&CommentCursor::new(ancient_ts, "c1"));
+    assert!(matches!(
+        decode_cursor(&ancient_token),
+        Err(CommentsError::InvalidInput(_))
+    ));
+    let min_token = encode_cursor(&CommentCursor::new(Timestamp::MIN, "c1"));
+    assert!(matches!(
+        decode_cursor(&min_token),
+        Err(CommentsError::InvalidInput(_))
+    ));
+
+    // Config validation rejects max_body_chars > 2000 (matching schema CHECK length(body) <= 2000).
+    let mut cfg = CommentsConfig::new();
+    cfg.max_body_chars = 2_001;
+    assert!(matches!(
+        cfg.validate(),
+        Err(CommentsError::InvalidConfig(_))
+    ));
+    assert!(matches!(
+        CommentsService::try_new(cfg),
+        Err(CommentsError::InvalidConfig(_))
+    ));
+}
+
+fn create_invalid_config_app() -> Application {
+    build_app(&[("COMMENTS_DUPLICATE_WINDOW_SECS", "-1")])
+}
+
+#[laravel::test(app = create_invalid_config_app)]
+async fn invalid_config_fails_singleton_resolution(_app: Application) -> laravel::Result<()> {
+    let err = laravel::container::resolve::<CommentsService>()
+        .await
+        .expect_err("invalid COMMENTS_* configuration must fail singleton resolution");
+    assert!(err.to_string().contains("COMMENTS_DUPLICATE_WINDOW_SECS"));
+    Ok(())
+}
+
+#[laravel::test(app = create)]
+async fn prunes_expired_rate_limit_buckets_and_rejects_ancient_direct_cursors(
+    app: Application,
+) -> laravel::Result<()> {
+    let service = app.resolve::<CommentsService>().await;
+    setup_schema(&service).await?;
+
+    let start: Timestamp = "2026-12-05T18:00:00.000Z".parse().unwrap();
+    app.travel_to(start);
+
+    // Direct pre-1970 cursor passed to list_comments fails with InvalidInput (not DB 500).
+    let ancient_ts: Timestamp = "-005000-01-01T00:00:00Z".parse().unwrap();
+    let ancient_cursor = CommentCursor::new(ancient_ts, "c1");
+    assert!(matches!(
+        service
+            .list_comments(ARTICLE_A, Some(&ancient_cursor), None)
+            .await,
+        Err(CommentsError::InvalidInput(_))
+    ));
+
+    // Create 3 short-lived buckets (60s) and 1 longer-lived bucket (300s).
+    assert!(consume_limit("comments:read:art-1", 10, 60).await?);
+    assert!(consume_limit("comments:read:art-2", 10, 60).await?);
+    assert!(consume_limit("comments:read:art-3", 10, 60).await?);
+    assert!(consume_limit("comments:read:art-keep", 10, 300).await?);
+
+    // Nothing expired yet.
+    assert_eq!(service.prune_expired_limits(100).await?, 0);
+
+    // Advance 61s: 3 short buckets expire; bounded batch of 2 deletes 2, next call deletes 1,
+    // while art-keep stays intact.
+    app.travel(61.seconds());
+    assert_eq!(service.prune_expired_limits(2).await?, 2);
+    assert_eq!(service.prune_expired_limits(2).await?, 1);
+    assert_eq!(service.prune_expired_limits(2).await?, 0);
+
+    let remaining: i64 = db::query!("SELECT COUNT(*) AS cnt FROM \"community_limits\"")
+        .scalar()
+        .await?
+        .unwrap_or(0);
+    assert_eq!(remaining, 1);
+
+    Ok(())
+}

@@ -5,7 +5,7 @@ use laravel::time::civil::DateTime as CivilDateTime;
 use laravel::time::tz::Offset;
 use laravel::time::{SignedDuration, Timestamp};
 
-use crate::config::CommentsConfig;
+use crate::config::{CommentsConfig, DEFAULT_MAX_BODY_CHARS};
 use crate::error::CommentsError;
 use crate::models::{
     CommentCursor, CommentItem, CommentPage, CommentRecord, CommentReportItem, CommentReportPage,
@@ -15,12 +15,13 @@ use crate::models::{
 };
 use crate::validation::{
     ReactionEmoji, assert_actor, assert_admin, assert_owner, assert_reply_target,
-    compute_body_hash, encode_cursor, validate_comment_body_with_limits, validate_identifier,
-    validate_report_reason_with_max,
+    compute_body_hash, encode_cursor, validate_comment_body_with_limits, validate_cursor_timestamp,
+    validate_identifier, validate_report_reason_with_max,
 };
 
 const MINUTE_SECS: i64 = 60;
 const DAY_SECS: i64 = 86_400;
+const MAX_LIMIT_PRUNE_BATCH: i64 = 5_000;
 const DELETED_ACCOUNT_NAME: &str = "Deleted account";
 
 /// Truncates a [`Timestamp`] to millisecond precision to match Prisma `TIMESTAMP(3)` columns.
@@ -131,6 +132,52 @@ pub async fn consume_limit(key: &str, max: i32, window_secs: i64) -> Result<bool
     Ok(row.is_some())
 }
 
+/// Deletes up to `limit` (clamped `1..=5000`) expired `community_limits` rows using the database's
+/// authoritative clock on PostgreSQL (`clock_timestamp() AT TIME ZONE 'UTC'`) or `laravel::now()`
+/// on SQLite.
+///
+/// Schedule this periodically (for example via `laravel::schedule`) to bound `community_limits`
+/// table size under high-cardinality read/write traffic.
+///
+/// # Errors
+///
+/// Returns [`CommentsError::Database`] if deletion fails.
+pub async fn prune_expired_limits(limit: i64) -> Result<u64, CommentsError> {
+    let batch_limit = limit.clamp(1, MAX_LIMIT_PRUNE_BATCH);
+    let conn = db::default_connection()?;
+
+    let deleted = if conn.driver() == Driver::Postgres {
+        db::query!(
+            conn,
+            "DELETE FROM \"community_limits\"
+             WHERE \"key\" IN (
+               SELECT \"key\" FROM \"community_limits\"
+               WHERE \"expiresAt\" <= (clock_timestamp() AT TIME ZONE 'UTC')
+               ORDER BY \"expiresAt\" ASC
+               LIMIT {batch_limit}
+             )"
+        )
+        .delete()
+        .await?
+    } else {
+        let now_dt = utc_datetime(laravel::now().timestamp());
+        db::query!(
+            conn,
+            "DELETE FROM \"community_limits\"
+             WHERE \"key\" IN (
+               SELECT \"key\" FROM \"community_limits\"
+               WHERE \"expiresAt\" <= {now_dt}
+               ORDER BY \"expiresAt\" ASC
+               LIMIT {batch_limit}
+             )"
+        )
+        .delete()
+        .await?
+    };
+
+    Ok(deleted)
+}
+
 /// Full SQL-backed comments, reactions, moderation, and rate-limiting service compatible with
 /// Prisma PostgreSQL tables (`comment_threads`, `comments`, `comment_reactions`,
 /// `comment_reports`, `community_limits`, and `users`) as well as SQLite for fast testing.
@@ -141,9 +188,22 @@ pub struct CommentsService {
 
 impl CommentsService {
     /// Creates a new [`CommentsService`] from `config`.
+    ///
+    /// Prefer [`Self::try_new`] when constructing from untrusted or environment-supplied settings
+    /// so invalid bounds fail closed immediately.
     #[must_use]
     pub fn new(config: CommentsConfig) -> Self {
         Self { config }
+    }
+
+    /// Validates `config` and constructs a new [`CommentsService`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CommentsError::InvalidConfig`] if any limit or threshold is out of bounds.
+    pub fn try_new(config: CommentsConfig) -> Result<Self, CommentsError> {
+        config.validate()?;
+        Ok(Self { config })
     }
 
     /// Returns the active [`CommentsConfig`].
@@ -212,6 +272,8 @@ impl CommentsService {
                     "count" INTEGER NOT NULL,
                     "expiresAt" TIMESTAMP(3) NOT NULL
                 )"#,
+                r#"CREATE INDEX IF NOT EXISTS "community_limits_expiresAt_idx"
+                   ON "community_limits"("expiresAt")"#,
             ]
         } else {
             &[
@@ -258,6 +320,8 @@ impl CommentsService {
                     "count" INTEGER NOT NULL,
                     "expiresAt" TEXT NOT NULL
                 )"#,
+                r#"CREATE INDEX IF NOT EXISTS "community_limits_expiresAt_idx"
+                   ON "community_limits"("expiresAt")"#,
             ]
         };
 
@@ -279,6 +343,16 @@ impl CommentsService {
         window_secs: i64,
     ) -> Result<bool, CommentsError> {
         consume_limit(key, max, window_secs).await
+    }
+
+    /// Deletes up to `limit` (clamped `1..=5000`) expired `community_limits` rows (delegates to
+    /// [`prune_expired_limits`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CommentsError::Database`] if deletion fails.
+    pub async fn prune_expired_limits(&self, limit: i64) -> Result<u64, CommentsError> {
+        prune_expired_limits(limit).await
     }
 
     async fn enforce_limit(
@@ -387,6 +461,7 @@ impl CommentsService {
         };
         if let Some(cur) = &input.cursor {
             validate_identifier("cursor.id", &cur.id)?;
+            validate_cursor_timestamp(cur.created_at)?;
         }
 
         // Rate limits run before any catalogue/thread/comment query.
@@ -606,9 +681,10 @@ impl CommentsService {
             Some(pid) => Some(validate_identifier("parentId", pid)?),
             None => None,
         };
+        let effective_max_body_chars = self.config.max_body_chars.clamp(1, DEFAULT_MAX_BODY_CHARS);
         let body = validate_comment_body_with_limits(
             &input.body,
-            self.config.max_body_chars,
+            effective_max_body_chars,
             self.config.max_links,
         )?;
         let body_hash = compute_body_hash(&body);
@@ -704,9 +780,10 @@ impl CommentsService {
         let actor_id = validate_identifier("actorId", actor_id)?;
         let article_id = validate_identifier("articleId", &input.article_id)?;
         let comment_id = validate_identifier("commentId", &input.comment_id)?;
+        let effective_max_body_chars = self.config.max_body_chars.clamp(1, DEFAULT_MAX_BODY_CHARS);
         let body = validate_comment_body_with_limits(
             &input.body,
-            self.config.max_body_chars,
+            effective_max_body_chars,
             self.config.max_links,
         )?;
         let body_hash = compute_body_hash(&body);
@@ -1176,6 +1253,7 @@ impl CommentsService {
         let actor_id = validate_identifier("actorId", actor_id)?;
         if let Some(cur) = cursor {
             validate_identifier("cursor.id", &cur.id)?;
+            validate_cursor_timestamp(cur.created_at)?;
         }
 
         let actor_row = db::query!(

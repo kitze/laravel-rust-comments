@@ -117,10 +117,10 @@ impl CommentsConfig {
                 "COMMENTS_PAGE_SIZE must be in 1..={MAX_PAGE_SIZE}."
             )));
         }
-        if self.max_body_chars == 0 || self.max_body_chars > 20_000 {
-            return Err(CommentsError::InvalidConfig(
-                "COMMENTS_MAX_BODY_CHARS must be in 1..=20000.".into(),
-            ));
+        if self.max_body_chars == 0 || self.max_body_chars > DEFAULT_MAX_BODY_CHARS {
+            return Err(CommentsError::InvalidConfig(format!(
+                "COMMENTS_MAX_BODY_CHARS must be in 1..={DEFAULT_MAX_BODY_CHARS}."
+            )));
         }
         if self.max_report_reason_chars == 0 || self.max_report_reason_chars > 5_000 {
             return Err(CommentsError::InvalidConfig(

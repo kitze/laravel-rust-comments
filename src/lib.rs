@@ -32,7 +32,7 @@ pub use crate::models::{
     CreateCommentInput, EditCommentInput, ListCommentsInput, ModerationAction, ReactionCount,
     ReactionSummary, ReportCommentInput, ReportedCommentSnippet,
 };
-pub use crate::service::{CommentsService, consume_limit};
+pub use crate::service::{CommentsService, consume_limit, prune_expired_limits};
 pub use crate::validation::{
     MAX_CURSOR_TOKEN_LEN, MAX_IDENTIFIER_LEN, MAX_REACTION_EMOJI_LEN, QUICK_REACTIONS,
     QuickReaction, ReactionEmoji, assert_actor, assert_admin, assert_owner, assert_reply_target,
@@ -53,10 +53,10 @@ impl ServiceProvider for CommentsServiceProvider {
     fn register(&self, app: &mut Registrar) {
         app.singleton(async |app| {
             let config = app.config().section::<CommentsConfig>().clone();
-            if let Err(err) = config.validate() {
+            CommentsService::try_new(config).map_err(|err| {
                 tracing::error!(error = %err, "Invalid COMMENTS_* configuration");
-            }
-            Ok(CommentsService::new(config))
+                laravel::Error::from(err)
+            })
         });
     }
 }

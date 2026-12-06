@@ -5,6 +5,8 @@ use std::sync::OnceLock;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use laravel::time::Timestamp;
+use laravel::time::tz::Offset;
 use regex::Regex;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
@@ -347,7 +349,8 @@ pub fn summarize_reactions<'a>(
     let mut my_reaction: Option<String> = None;
 
     for (user_id, emoji) in rows {
-        *counts.entry(emoji).or_insert(0) += 1;
+        let entry = counts.entry(emoji).or_insert(0);
+        *entry = entry.saturating_add(1);
         if viewer_id == Some(user_id) {
             my_reaction = Some(emoji.to_owned());
         }
@@ -385,10 +388,11 @@ pub fn update_reaction_counts(
     if let Some(prev) = previous
         && let Some(entry) = map.get_mut(prev)
     {
-        *entry = (*entry - 1).max(0);
+        *entry = entry.saturating_sub(1).max(0);
     }
     if let Some(nxt) = next {
-        *map.entry(nxt.to_owned()).or_insert(0) += 1;
+        let entry = map.entry(nxt.to_owned()).or_insert(0);
+        *entry = entry.saturating_add(1);
     }
 
     map.into_iter()
@@ -404,12 +408,25 @@ pub fn encode_cursor(cursor: &CommentCursor) -> String {
     URL_SAFE_NO_PAD.encode(json)
 }
 
+/// Validates that a pagination cursor timestamp falls within `1970-01-01..=9999-12-31` UTC,
+/// guaranteeing compatibility with PostgreSQL `TIMESTAMP(3)` bounds and SQLite lexicographical
+/// ordering.
+pub(crate) fn validate_cursor_timestamp(ts: Timestamp) -> Result<(), CommentsError> {
+    let year = Offset::UTC.to_datetime(ts).year();
+    if !(1970..=9999).contains(&year) {
+        return Err(CommentsError::InvalidInput(
+            "Invalid pagination cursor.".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Decodes an opaque URL-safe base64 cursor token back into a [`CommentCursor`].
 ///
 /// # Errors
 ///
 /// Returns [`CommentsError::InvalidInput`] if the token is empty, oversized, malformed base64url,
-/// invalid JSON, or contains an invalid identifier.
+/// invalid JSON, or contains an invalid identifier or out-of-range timestamp.
 pub fn decode_cursor(token: &str) -> Result<CommentCursor, CommentsError> {
     let trimmed = token.trim();
     if trimmed.is_empty() || trimmed.len() > MAX_CURSOR_TOKEN_LEN {
@@ -423,6 +440,7 @@ pub fn decode_cursor(token: &str) -> Result<CommentCursor, CommentsError> {
     let cursor: CommentCursor = serde_json::from_slice(&bytes)
         .map_err(|_| CommentsError::InvalidInput("Invalid pagination cursor.".into()))?;
     validate_identifier("cursor.id", &cursor.id)?;
+    validate_cursor_timestamp(cursor.created_at)?;
     Ok(cursor)
 }
 
