@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use laravel::db::{self, AnyRow, AnyTransaction, Driver};
+use laravel::db::{self, Row, Transaction, Driver};
 use laravel::time::civil::DateTime as CivilDateTime;
 use laravel::time::tz::Offset;
 use laravel::time::{SignedDuration, Timestamp};
@@ -41,7 +41,7 @@ pub(crate) fn utc_datetime(ts: Timestamp) -> CivilDateTime {
 
 async fn run_tx<T, F>(f: F) -> Result<T, CommentsError>
 where
-    F: AsyncFnOnce(&mut AnyTransaction<'_>) -> Result<T, CommentsError>,
+    F: AsyncFnOnce(&mut Transaction<'_>) -> Result<T, CommentsError>,
 {
     db::transaction(async move |tx| f(tx).await.map_err(laravel::Error::from))
         .await
@@ -1521,7 +1521,7 @@ impl CommentState {
     }
 }
 
-fn decode_user_row(row: &AnyRow) -> Result<CommentUser, CommentsError> {
+fn decode_user_row(row: &Row) -> Result<CommentUser, CommentsError> {
     Ok(CommentUser {
         id: row.try_get("id")?,
         name: row.try_get("name")?,
@@ -1533,7 +1533,7 @@ fn decode_user_row(row: &AnyRow) -> Result<CommentUser, CommentsError> {
     })
 }
 
-fn decode_comment_row(row: &AnyRow) -> Result<CommentRecord, CommentsError> {
+fn decode_comment_row(row: &Row) -> Result<CommentRecord, CommentsError> {
     let state_str: String = row.try_get("state")?;
     Ok(CommentRecord {
         id: row.try_get("id")?,
@@ -1549,7 +1549,7 @@ fn decode_comment_row(row: &AnyRow) -> Result<CommentRecord, CommentsError> {
 }
 
 async fn ensure_and_lock_thread(
-    tx: &mut AnyTransaction<'_>,
+    tx: &mut Transaction<'_>,
     article_id: &str,
 ) -> Result<(), CommentsError> {
     db::query!(
@@ -1564,7 +1564,7 @@ async fn ensure_and_lock_thread(
 }
 
 async fn lock_existing_thread_row(
-    tx: &mut AnyTransaction<'_>,
+    tx: &mut Transaction<'_>,
     article_id: &str,
 ) -> Result<(), CommentsError> {
     if tx.driver() != Driver::Sqlite {
@@ -1578,7 +1578,7 @@ async fn lock_existing_thread_row(
     Ok(())
 }
 
-async fn lock_user_row(tx: &mut AnyTransaction<'_>, user_id: &str) -> Result<(), CommentsError> {
+async fn lock_user_row(tx: &mut Transaction<'_>, user_id: &str) -> Result<(), CommentsError> {
     if tx.driver() != Driver::Sqlite {
         let _ = db::query!(
             tx,
@@ -1591,7 +1591,7 @@ async fn lock_user_row(tx: &mut AnyTransaction<'_>, user_id: &str) -> Result<(),
 }
 
 async fn lock_comment_row(
-    tx: &mut AnyTransaction<'_>,
+    tx: &mut Transaction<'_>,
     comment_id: &str,
 ) -> Result<(), CommentsError> {
     if tx.driver() != Driver::Sqlite {
@@ -1606,7 +1606,7 @@ async fn lock_comment_row(
 }
 
 async fn fetch_user_in_tx(
-    tx: &mut AnyTransaction<'_>,
+    tx: &mut Transaction<'_>,
     user_id: &str,
 ) -> Result<Option<CommentUser>, CommentsError> {
     let row = db::query!(
@@ -1623,7 +1623,7 @@ async fn fetch_user_in_tx(
 }
 
 async fn try_fetch_thread_closed_in_tx(
-    tx: &mut AnyTransaction<'_>,
+    tx: &mut Transaction<'_>,
     article_id: &str,
 ) -> Result<Option<bool>, CommentsError> {
     let row = db::query!(
@@ -1639,7 +1639,7 @@ async fn try_fetch_thread_closed_in_tx(
 }
 
 async fn fetch_thread_closed_in_tx(
-    tx: &mut AnyTransaction<'_>,
+    tx: &mut Transaction<'_>,
     article_id: &str,
 ) -> Result<bool, CommentsError> {
     try_fetch_thread_closed_in_tx(tx, article_id)
@@ -1648,7 +1648,7 @@ async fn fetch_thread_closed_in_tx(
 }
 
 async fn fetch_comment_in_tx(
-    tx: &mut AnyTransaction<'_>,
+    tx: &mut Transaction<'_>,
     comment_id: &str,
 ) -> Result<Option<CommentRecord>, CommentsError> {
     let row = db::query!(
@@ -1665,7 +1665,7 @@ async fn fetch_comment_in_tx(
 }
 
 async fn validate_reply_parent_in_tx(
-    tx: &mut AnyTransaction<'_>,
+    tx: &mut Transaction<'_>,
     article_id: &str,
     parent_id: &str,
     max_reply_depth: Option<u32>,
@@ -1811,7 +1811,7 @@ async fn fetch_reaction_summaries_default(
 }
 
 async fn fetch_single_reaction_summary_in_tx(
-    tx: &mut AnyTransaction<'_>,
+    tx: &mut Transaction<'_>,
     comment_id: &str,
     viewer_id: &str,
 ) -> Result<ReactionSummary, CommentsError> {

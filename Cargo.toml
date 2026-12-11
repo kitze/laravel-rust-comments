@@ -1,6 +1,6 @@
 [package]
 name = "laravel-rust-comments"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
@@ -14,7 +14,7 @@ categories = ["web-programming"]
 [dependencies]
 base64 = "0.23"
 hex = "0.4"
-laravel-rust = { version = "0.2.0", default-features = false, features = ["database"] }
+laravel-rust = { version = "0.3.0", default-features = false, features = ["database"] }
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -24,5 +24,5 @@ tracing = "0.1"
 unicode-segmentation = "1"
 
 [dev-dependencies]
-laravel-rust = { version = "0.2.0", default-features = false, features = ["database-sqlite"] }
+laravel-rust = { version = "0.3.0", default-features = false, features = ["database-sqlite"] }
 tokio = { version = "1", features = ["sync", "macros"] }
