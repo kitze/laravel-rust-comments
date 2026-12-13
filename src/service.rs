@@ -224,111 +224,113 @@ impl CommentsService {
     ///
     /// Returns [`CommentsError::Database`] if DDL execution fails.
     pub async fn create_schema_if_not_exists(&self) -> Result<(), CommentsError> {
-        let conn = db::default_connection()?;
-        let is_pg = conn.driver() == Driver::Postgres;
+        run_tx(async move |tx| {
+            let is_pg = tx.driver() == Driver::Postgres;
 
-        let statements: &[&str] = if is_pg {
-            &[
-                r#"CREATE TABLE IF NOT EXISTS "comment_threads" (
-                    "articleId" TEXT NOT NULL PRIMARY KEY,
-                    "closed" BOOLEAN NOT NULL DEFAULT false
-                )"#,
-                r#"CREATE TABLE IF NOT EXISTS "comments" (
-                    "id" TEXT NOT NULL PRIMARY KEY,
-                    "articleId" TEXT NOT NULL REFERENCES "comment_threads"("articleId") ON DELETE CASCADE ON UPDATE CASCADE,
-                    "userId" TEXT REFERENCES "users"("id") ON DELETE SET NULL ON UPDATE CASCADE,
-                    "parentId" TEXT REFERENCES "comments"("id") ON DELETE RESTRICT ON UPDATE CASCADE,
-                    "body" TEXT NOT NULL CHECK (length("body") <= 2000),
-                    "bodyHash" TEXT NOT NULL,
-                    "state" TEXT NOT NULL DEFAULT 'visible' CHECK ("state" IN ('visible', 'hidden', 'deleted')),
-                    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                    "updatedAt" TIMESTAMP(3) NOT NULL
-                )"#,
-                r#"CREATE INDEX IF NOT EXISTS "comments_articleId_parentId_createdAt_id_idx"
-                   ON "comments"("articleId", "parentId", "createdAt", "id")"#,
-                r#"CREATE INDEX IF NOT EXISTS "comments_userId_bodyHash_createdAt_idx"
-                   ON "comments"("userId", "bodyHash", "createdAt")"#,
-                r#"CREATE TABLE IF NOT EXISTS "comment_reactions" (
-                    "commentId" TEXT NOT NULL REFERENCES "comments"("id") ON DELETE CASCADE ON UPDATE CASCADE,
-                    "userId" TEXT NOT NULL REFERENCES "users"("id") ON DELETE CASCADE ON UPDATE CASCADE,
-                    "emoji" TEXT NOT NULL CHECK (length("emoji") BETWEEN 1 AND 24),
-                    PRIMARY KEY ("commentId", "userId")
-                )"#,
-                r#"CREATE INDEX IF NOT EXISTS "comment_reactions_userId_idx"
-                   ON "comment_reactions"("userId")"#,
-                r#"CREATE TABLE IF NOT EXISTS "comment_reports" (
-                    "id" TEXT NOT NULL PRIMARY KEY,
-                    "commentId" TEXT NOT NULL REFERENCES "comments"("id") ON DELETE CASCADE ON UPDATE CASCADE,
-                    "userId" TEXT NOT NULL REFERENCES "users"("id") ON DELETE CASCADE ON UPDATE CASCADE,
-                    "reason" TEXT NOT NULL,
-                    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
-                )"#,
-                r#"CREATE UNIQUE INDEX IF NOT EXISTS "comment_reports_commentId_userId_key"
-                   ON "comment_reports"("commentId", "userId")"#,
-                r#"CREATE INDEX IF NOT EXISTS "comment_reports_createdAt_id_idx"
-                   ON "comment_reports"("createdAt", "id")"#,
-                r#"CREATE TABLE IF NOT EXISTS "community_limits" (
-                    "key" TEXT NOT NULL PRIMARY KEY,
-                    "count" INTEGER NOT NULL,
-                    "expiresAt" TIMESTAMP(3) NOT NULL
-                )"#,
-                r#"CREATE INDEX IF NOT EXISTS "community_limits_expiresAt_idx"
-                   ON "community_limits"("expiresAt")"#,
-            ]
-        } else {
-            &[
-                r#"CREATE TABLE IF NOT EXISTS "comment_threads" (
-                    "articleId" TEXT NOT NULL PRIMARY KEY,
-                    "closed" BOOLEAN NOT NULL DEFAULT 0
-                )"#,
-                r#"CREATE TABLE IF NOT EXISTS "comments" (
-                    "id" TEXT NOT NULL PRIMARY KEY,
-                    "articleId" TEXT NOT NULL REFERENCES "comment_threads"("articleId") ON DELETE CASCADE,
-                    "userId" TEXT REFERENCES "users"("id") ON DELETE SET NULL,
-                    "parentId" TEXT REFERENCES "comments"("id") ON DELETE RESTRICT,
-                    "body" TEXT NOT NULL CHECK (length("body") <= 2000),
-                    "bodyHash" TEXT NOT NULL,
-                    "state" TEXT NOT NULL DEFAULT 'visible' CHECK ("state" IN ('visible', 'hidden', 'deleted')),
-                    "createdAt" TEXT NOT NULL,
-                    "updatedAt" TEXT NOT NULL
-                )"#,
-                r#"CREATE INDEX IF NOT EXISTS "comments_articleId_parentId_createdAt_id_idx"
-                   ON "comments"("articleId", "parentId", "createdAt", "id")"#,
-                r#"CREATE INDEX IF NOT EXISTS "comments_userId_bodyHash_createdAt_idx"
-                   ON "comments"("userId", "bodyHash", "createdAt")"#,
-                r#"CREATE TABLE IF NOT EXISTS "comment_reactions" (
-                    "commentId" TEXT NOT NULL REFERENCES "comments"("id") ON DELETE CASCADE,
-                    "userId" TEXT NOT NULL REFERENCES "users"("id") ON DELETE CASCADE,
-                    "emoji" TEXT NOT NULL CHECK (length("emoji") BETWEEN 1 AND 24),
-                    PRIMARY KEY ("commentId", "userId")
-                )"#,
-                r#"CREATE INDEX IF NOT EXISTS "comment_reactions_userId_idx"
-                   ON "comment_reactions"("userId")"#,
-                r#"CREATE TABLE IF NOT EXISTS "comment_reports" (
-                    "id" TEXT NOT NULL PRIMARY KEY,
-                    "commentId" TEXT NOT NULL REFERENCES "comments"("id") ON DELETE CASCADE,
-                    "userId" TEXT NOT NULL REFERENCES "users"("id") ON DELETE CASCADE,
-                    "reason" TEXT NOT NULL,
-                    "createdAt" TEXT NOT NULL
-                )"#,
-                r#"CREATE UNIQUE INDEX IF NOT EXISTS "comment_reports_commentId_userId_key"
-                   ON "comment_reports"("commentId", "userId")"#,
-                r#"CREATE INDEX IF NOT EXISTS "comment_reports_createdAt_id_idx"
-                   ON "comment_reports"("createdAt", "id")"#,
-                r#"CREATE TABLE IF NOT EXISTS "community_limits" (
-                    "key" TEXT NOT NULL PRIMARY KEY,
-                    "count" INTEGER NOT NULL,
-                    "expiresAt" TEXT NOT NULL
-                )"#,
-                r#"CREATE INDEX IF NOT EXISTS "community_limits_expiresAt_idx"
-                   ON "community_limits"("expiresAt")"#,
-            ]
-        };
+            let statements: &[&str] = if is_pg {
+                &[
+                    r#"CREATE TABLE IF NOT EXISTS "comment_threads" (
+                        "articleId" TEXT NOT NULL PRIMARY KEY,
+                        "closed" BOOLEAN NOT NULL DEFAULT false
+                    )"#,
+                    r#"CREATE TABLE IF NOT EXISTS "comments" (
+                        "id" TEXT NOT NULL PRIMARY KEY,
+                        "articleId" TEXT NOT NULL REFERENCES "comment_threads"("articleId") ON DELETE CASCADE ON UPDATE CASCADE,
+                        "userId" TEXT REFERENCES "users"("id") ON DELETE SET NULL ON UPDATE CASCADE,
+                        "parentId" TEXT REFERENCES "comments"("id") ON DELETE RESTRICT ON UPDATE CASCADE,
+                        "body" TEXT NOT NULL CHECK (length("body") <= 2000),
+                        "bodyHash" TEXT NOT NULL,
+                        "state" TEXT NOT NULL DEFAULT 'visible' CHECK ("state" IN ('visible', 'hidden', 'deleted')),
+                        "createdAt" TIMESTAMP(3) NOT NULL DEFAULT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'),
+                        "updatedAt" TIMESTAMP(3) NOT NULL
+                    )"#,
+                    r#"CREATE INDEX IF NOT EXISTS "comments_articleId_parentId_createdAt_id_idx"
+                       ON "comments"("articleId", "parentId", "createdAt", "id")"#,
+                    r#"CREATE INDEX IF NOT EXISTS "comments_userId_bodyHash_createdAt_idx"
+                       ON "comments"("userId", "bodyHash", "createdAt")"#,
+                    r#"CREATE TABLE IF NOT EXISTS "comment_reactions" (
+                        "commentId" TEXT NOT NULL REFERENCES "comments"("id") ON DELETE CASCADE ON UPDATE CASCADE,
+                        "userId" TEXT NOT NULL REFERENCES "users"("id") ON DELETE CASCADE ON UPDATE CASCADE,
+                        "emoji" TEXT NOT NULL CHECK (length("emoji") BETWEEN 1 AND 24),
+                        PRIMARY KEY ("commentId", "userId")
+                    )"#,
+                    r#"CREATE INDEX IF NOT EXISTS "comment_reactions_userId_idx"
+                       ON "comment_reactions"("userId")"#,
+                    r#"CREATE TABLE IF NOT EXISTS "comment_reports" (
+                        "id" TEXT NOT NULL PRIMARY KEY,
+                        "commentId" TEXT NOT NULL REFERENCES "comments"("id") ON DELETE CASCADE ON UPDATE CASCADE,
+                        "userId" TEXT NOT NULL REFERENCES "users"("id") ON DELETE CASCADE ON UPDATE CASCADE,
+                        "reason" TEXT NOT NULL,
+                        "createdAt" TIMESTAMP(3) NOT NULL DEFAULT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
+                    )"#,
+                    r#"CREATE UNIQUE INDEX IF NOT EXISTS "comment_reports_commentId_userId_key"
+                       ON "comment_reports"("commentId", "userId")"#,
+                    r#"CREATE INDEX IF NOT EXISTS "comment_reports_createdAt_id_idx"
+                       ON "comment_reports"("createdAt", "id")"#,
+                    r#"CREATE TABLE IF NOT EXISTS "community_limits" (
+                        "key" TEXT NOT NULL PRIMARY KEY,
+                        "count" INTEGER NOT NULL,
+                        "expiresAt" TIMESTAMP(3) NOT NULL
+                    )"#,
+                    r#"CREATE INDEX IF NOT EXISTS "community_limits_expiresAt_idx"
+                       ON "community_limits"("expiresAt")"#,
+                ]
+            } else {
+                &[
+                    r#"CREATE TABLE IF NOT EXISTS "comment_threads" (
+                        "articleId" TEXT NOT NULL PRIMARY KEY,
+                        "closed" BOOLEAN NOT NULL DEFAULT 0
+                    )"#,
+                    r#"CREATE TABLE IF NOT EXISTS "comments" (
+                        "id" TEXT NOT NULL PRIMARY KEY,
+                        "articleId" TEXT NOT NULL REFERENCES "comment_threads"("articleId") ON DELETE CASCADE ON UPDATE CASCADE,
+                        "userId" TEXT REFERENCES "users"("id") ON DELETE SET NULL ON UPDATE CASCADE,
+                        "parentId" TEXT REFERENCES "comments"("id") ON DELETE RESTRICT ON UPDATE CASCADE,
+                        "body" TEXT NOT NULL CHECK (length("body") <= 2000),
+                        "bodyHash" TEXT NOT NULL,
+                        "state" TEXT NOT NULL DEFAULT 'visible' CHECK ("state" IN ('visible', 'hidden', 'deleted')),
+                        "createdAt" TEXT NOT NULL,
+                        "updatedAt" TEXT NOT NULL
+                    )"#,
+                    r#"CREATE INDEX IF NOT EXISTS "comments_articleId_parentId_createdAt_id_idx"
+                       ON "comments"("articleId", "parentId", "createdAt", "id")"#,
+                    r#"CREATE INDEX IF NOT EXISTS "comments_userId_bodyHash_createdAt_idx"
+                       ON "comments"("userId", "bodyHash", "createdAt")"#,
+                    r#"CREATE TABLE IF NOT EXISTS "comment_reactions" (
+                        "commentId" TEXT NOT NULL REFERENCES "comments"("id") ON DELETE CASCADE ON UPDATE CASCADE,
+                        "userId" TEXT NOT NULL REFERENCES "users"("id") ON DELETE CASCADE ON UPDATE CASCADE,
+                        "emoji" TEXT NOT NULL CHECK (length("emoji") BETWEEN 1 AND 24),
+                        PRIMARY KEY ("commentId", "userId")
+                    )"#,
+                    r#"CREATE INDEX IF NOT EXISTS "comment_reactions_userId_idx"
+                       ON "comment_reactions"("userId")"#,
+                    r#"CREATE TABLE IF NOT EXISTS "comment_reports" (
+                        "id" TEXT NOT NULL PRIMARY KEY,
+                        "commentId" TEXT NOT NULL REFERENCES "comments"("id") ON DELETE CASCADE ON UPDATE CASCADE,
+                        "userId" TEXT NOT NULL REFERENCES "users"("id") ON DELETE CASCADE ON UPDATE CASCADE,
+                        "reason" TEXT NOT NULL,
+                        "createdAt" TEXT NOT NULL
+                    )"#,
+                    r#"CREATE UNIQUE INDEX IF NOT EXISTS "comment_reports_commentId_userId_key"
+                       ON "comment_reports"("commentId", "userId")"#,
+                    r#"CREATE INDEX IF NOT EXISTS "comment_reports_createdAt_id_idx"
+                       ON "comment_reports"("createdAt", "id")"#,
+                    r#"CREATE TABLE IF NOT EXISTS "community_limits" (
+                        "key" TEXT NOT NULL PRIMARY KEY,
+                        "count" INTEGER NOT NULL,
+                        "expiresAt" TEXT NOT NULL
+                    )"#,
+                    r#"CREATE INDEX IF NOT EXISTS "community_limits_expiresAt_idx"
+                       ON "community_limits"("expiresAt")"#,
+                ]
+            };
 
-        for sql in statements {
-            conn.query(*sql).statement().await?;
-        }
-        Ok(())
+            for sql in statements {
+                tx.query(*sql).statement().await?;
+            }
+            Ok(())
+        })
+        .await
     }
 
     /// Consumes one unit from the `community_limits` bucket `key` (delegates to [`consume_limit`]).
@@ -469,189 +471,210 @@ impl CommentsService {
 
         let page_size = self.config.effective_page_size(input.page_size);
         let take = i64::from(page_size) + 1;
+        let cursor = input.cursor.clone();
+        let viewer_owned = viewer.cloned();
 
-        let thread_row = db::query!(
-            "SELECT \"closed\" FROM \"comment_threads\" WHERE \"articleId\" = {article_id}"
-        )
-        .select_one()
-        .await?;
-        let closed = match thread_row {
-            Some(row) => row.try_get::<bool>("closed")?,
-            None => false,
-        };
-
-        let rows = match (&parent_id, &input.cursor) {
-            (None, None) => {
-                db::query!(
-                    "SELECT c.\"id\", c.\"articleId\", c.\"userId\", c.\"parentId\",
-                            c.\"body\", c.\"state\", c.\"createdAt\", c.\"updatedAt\",
-                            u.\"name\" AS \"userName\", u.\"image\" AS \"userImage\", u.\"isOwner\" AS \"userIsOwner\"
-                     FROM \"comments\" c
-                     LEFT JOIN \"users\" u ON u.\"id\" = c.\"userId\"
-                     WHERE c.\"articleId\" = {article_id}
-                       AND c.\"parentId\" IS NULL
-                     ORDER BY c.\"createdAt\" ASC, c.\"id\" ASC
-                     LIMIT {take}"
-                )
-                .select()
-                .await?
+        run_tx(async move |tx| {
+            if tx.driver() == Driver::Postgres {
+                tx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+                    .statement()
+                    .await?;
             }
-            (None, Some(cur)) => {
-                let cursor_dt = utc_datetime(cur.created_at);
-                let cursor_id = cur.id.as_str();
-                db::query!(
-                    "SELECT c.\"id\", c.\"articleId\", c.\"userId\", c.\"parentId\",
-                            c.\"body\", c.\"state\", c.\"createdAt\", c.\"updatedAt\",
-                            u.\"name\" AS \"userName\", u.\"image\" AS \"userImage\", u.\"isOwner\" AS \"userIsOwner\"
-                     FROM \"comments\" c
-                     LEFT JOIN \"users\" u ON u.\"id\" = c.\"userId\"
-                     WHERE c.\"articleId\" = {article_id}
-                       AND c.\"parentId\" IS NULL
-                       AND (c.\"createdAt\" > {cursor_dt} OR (c.\"createdAt\" = {cursor_dt} AND c.\"id\" > {cursor_id}))
-                     ORDER BY c.\"createdAt\" ASC, c.\"id\" ASC
-                     LIMIT {take}"
-                )
-                .select()
-                .await?
-            }
-            (Some(pid), None) => {
-                db::query!(
-                    "SELECT c.\"id\", c.\"articleId\", c.\"userId\", c.\"parentId\",
-                            c.\"body\", c.\"state\", c.\"createdAt\", c.\"updatedAt\",
-                            u.\"name\" AS \"userName\", u.\"image\" AS \"userImage\", u.\"isOwner\" AS \"userIsOwner\"
-                     FROM \"comments\" c
-                     LEFT JOIN \"users\" u ON u.\"id\" = c.\"userId\"
-                     WHERE c.\"articleId\" = {article_id}
-                       AND c.\"parentId\" = {pid}
-                     ORDER BY c.\"createdAt\" ASC, c.\"id\" ASC
-                     LIMIT {take}"
-                )
-                .select()
-                .await?
-            }
-            (Some(pid), Some(cur)) => {
-                let cursor_dt = utc_datetime(cur.created_at);
-                let cursor_id = cur.id.as_str();
-                db::query!(
-                    "SELECT c.\"id\", c.\"articleId\", c.\"userId\", c.\"parentId\",
-                            c.\"body\", c.\"state\", c.\"createdAt\", c.\"updatedAt\",
-                            u.\"name\" AS \"userName\", u.\"image\" AS \"userImage\", u.\"isOwner\" AS \"userIsOwner\"
-                     FROM \"comments\" c
-                     LEFT JOIN \"users\" u ON u.\"id\" = c.\"userId\"
-                     WHERE c.\"articleId\" = {article_id}
-                       AND c.\"parentId\" = {pid}
-                       AND (c.\"createdAt\" > {cursor_dt} OR (c.\"createdAt\" = {cursor_dt} AND c.\"id\" > {cursor_id}))
-                     ORDER BY c.\"createdAt\" ASC, c.\"id\" ASC
-                     LIMIT {take}"
-                )
-                .select()
-                .await?
-            }
-        };
 
-        let page_limit = page_size as usize;
-        let has_more = rows.len() > page_limit;
-        let page_rows = &rows[..rows.len().min(page_limit)];
+            let thread_row = db::query!(
+                tx,
+                "SELECT \"closed\" FROM \"comment_threads\" WHERE \"articleId\" = {article_id}"
+            )
+            .select_one()
+            .await?;
+            let closed = match thread_row {
+                Some(row) => row.try_get::<bool>("closed")?,
+                None => false,
+            };
 
-        struct RawListedRow {
-            id: String,
-            article_id: String,
-            user_id: Option<String>,
-            parent_id: Option<String>,
-            body: String,
-            state: CommentState,
-            created_at: Timestamp,
-            updated_at: Timestamp,
-            user_name: Option<String>,
-            user_image: Option<String>,
-            user_is_owner: bool,
-        }
-
-        let mut parsed = Vec::with_capacity(page_rows.len());
-        for row in page_rows {
-            let state_str: String = row.try_get("state")?;
-            let state = CommentState::from_str_db(&state_str)?;
-            parsed.push(RawListedRow {
-                id: row.try_get("id")?,
-                article_id: row.try_get("articleId")?,
-                user_id: row.try_get("userId")?,
-                parent_id: row.try_get("parentId")?,
-                body: row.try_get("body")?,
-                state,
-                created_at: row.try_get("createdAt")?,
-                updated_at: row.try_get("updatedAt")?,
-                user_name: row.try_get("userName")?,
-                user_image: row.try_get("userImage")?,
-                user_is_owner: row.try_get::<Option<bool>>("userIsOwner")?.unwrap_or(false),
-            });
-        }
-
-        let all_ids: Vec<String> = parsed.iter().map(|r| r.id.clone()).collect();
-        let visible_ids: Vec<String> = parsed
-            .iter()
-            .filter(|r| r.state.is_visible())
-            .map(|r| r.id.clone())
-            .collect();
-
-        let reply_counts = fetch_reply_counts(&all_ids).await?;
-        let mut reaction_map =
-            fetch_reaction_summaries_default(&visible_ids, viewer.map(|v| v.id.as_str())).await?;
-
-        let items: Vec<CommentItem> = parsed
-            .into_iter()
-            .map(|row| {
-                let visible = row.state.is_visible();
-                let exposed_user_id = match (viewer, row.user_id) {
-                    (Some(v), Some(uid)) if v.is_admin() || v.id == uid => Some(uid),
-                    _ => None,
-                };
-                let summary = if visible {
-                    reaction_map.remove(&row.id).unwrap_or_default()
-                } else {
-                    ReactionSummary::default()
-                };
-                let reply_count = reply_counts.get(&row.id).copied().unwrap_or(0);
-                CommentItem {
-                    id: row.id,
-                    article_id: row.article_id,
-                    parent_id: row.parent_id,
-                    user_id: exposed_user_id,
-                    name: if visible {
-                        Some(
-                            row.user_name
-                                .unwrap_or_else(|| DELETED_ACCOUNT_NAME.to_owned()),
-                        )
-                    } else {
-                        None
-                    },
-                    author_image: if visible { row.user_image } else { None },
-                    author: visible && row.user_is_owner,
-                    body: if visible { row.body } else { String::new() },
-                    state: row.state,
-                    created_at: row.created_at,
-                    updated_at: row.updated_at,
-                    reply_count,
-                    reactions: summary.reactions,
-                    my_reaction: summary.my_reaction,
+            let rows = match (&parent_id, &cursor) {
+                (None, None) => {
+                    db::query!(
+                        tx,
+                        "SELECT c.\"id\", c.\"articleId\", c.\"userId\", c.\"parentId\",
+                                c.\"body\", c.\"state\", c.\"createdAt\", c.\"updatedAt\",
+                                u.\"name\" AS \"userName\", u.\"image\" AS \"userImage\", u.\"isOwner\" AS \"userIsOwner\"
+                         FROM \"comments\" c
+                         LEFT JOIN \"users\" u ON u.\"id\" = c.\"userId\"
+                         WHERE c.\"articleId\" = {article_id}
+                           AND c.\"parentId\" IS NULL
+                         ORDER BY c.\"createdAt\" ASC, c.\"id\" ASC
+                         LIMIT {take}"
+                    )
+                    .select()
+                    .await?
                 }
+                (None, Some(cur)) => {
+                    let cursor_dt = utc_datetime(cur.created_at);
+                    let cursor_id = cur.id.as_str();
+                    db::query!(
+                        tx,
+                        "SELECT c.\"id\", c.\"articleId\", c.\"userId\", c.\"parentId\",
+                                c.\"body\", c.\"state\", c.\"createdAt\", c.\"updatedAt\",
+                                u.\"name\" AS \"userName\", u.\"image\" AS \"userImage\", u.\"isOwner\" AS \"userIsOwner\"
+                         FROM \"comments\" c
+                         LEFT JOIN \"users\" u ON u.\"id\" = c.\"userId\"
+                         WHERE c.\"articleId\" = {article_id}
+                           AND c.\"parentId\" IS NULL
+                           AND (c.\"createdAt\" > {cursor_dt} OR (c.\"createdAt\" = {cursor_dt} AND c.\"id\" > {cursor_id}))
+                         ORDER BY c.\"createdAt\" ASC, c.\"id\" ASC
+                         LIMIT {take}"
+                    )
+                    .select()
+                    .await?
+                }
+                (Some(pid), None) => {
+                    db::query!(
+                        tx,
+                        "SELECT c.\"id\", c.\"articleId\", c.\"userId\", c.\"parentId\",
+                                c.\"body\", c.\"state\", c.\"createdAt\", c.\"updatedAt\",
+                                u.\"name\" AS \"userName\", u.\"image\" AS \"userImage\", u.\"isOwner\" AS \"userIsOwner\"
+                         FROM \"comments\" c
+                         LEFT JOIN \"users\" u ON u.\"id\" = c.\"userId\"
+                         WHERE c.\"articleId\" = {article_id}
+                           AND c.\"parentId\" = {pid}
+                         ORDER BY c.\"createdAt\" ASC, c.\"id\" ASC
+                         LIMIT {take}"
+                    )
+                    .select()
+                    .await?
+                }
+                (Some(pid), Some(cur)) => {
+                    let cursor_dt = utc_datetime(cur.created_at);
+                    let cursor_id = cur.id.as_str();
+                    db::query!(
+                        tx,
+                        "SELECT c.\"id\", c.\"articleId\", c.\"userId\", c.\"parentId\",
+                                c.\"body\", c.\"state\", c.\"createdAt\", c.\"updatedAt\",
+                                u.\"name\" AS \"userName\", u.\"image\" AS \"userImage\", u.\"isOwner\" AS \"userIsOwner\"
+                         FROM \"comments\" c
+                         LEFT JOIN \"users\" u ON u.\"id\" = c.\"userId\"
+                         WHERE c.\"articleId\" = {article_id}
+                           AND c.\"parentId\" = {pid}
+                           AND (c.\"createdAt\" > {cursor_dt} OR (c.\"createdAt\" = {cursor_dt} AND c.\"id\" > {cursor_id}))
+                         ORDER BY c.\"createdAt\" ASC, c.\"id\" ASC
+                         LIMIT {take}"
+                    )
+                    .select()
+                    .await?
+                }
+            };
+
+            let page_limit = page_size as usize;
+            let has_more = rows.len() > page_limit;
+            let page_rows = &rows[..rows.len().min(page_limit)];
+
+            struct RawListedRow {
+                id: String,
+                article_id: String,
+                user_id: Option<String>,
+                parent_id: Option<String>,
+                body: String,
+                state: CommentState,
+                created_at: Timestamp,
+                updated_at: Timestamp,
+                user_name: Option<String>,
+                user_image: Option<String>,
+                user_is_owner: bool,
+            }
+
+            let mut parsed = Vec::with_capacity(page_rows.len());
+            for row in page_rows {
+                let state_str: String = row.try_get("state")?;
+                let state = CommentState::from_str_db(&state_str)?;
+                parsed.push(RawListedRow {
+                    id: row.try_get("id")?,
+                    article_id: row.try_get("articleId")?,
+                    user_id: row.try_get("userId")?,
+                    parent_id: row.try_get("parentId")?,
+                    body: row.try_get("body")?,
+                    state,
+                    created_at: row.try_get("createdAt")?,
+                    updated_at: row.try_get("updatedAt")?,
+                    user_name: row.try_get("userName")?,
+                    user_image: row.try_get("userImage")?,
+                    user_is_owner: row.try_get::<Option<bool>>("userIsOwner")?.unwrap_or(false),
+                });
+            }
+
+            let all_ids: Vec<String> = parsed.iter().map(|r| r.id.clone()).collect();
+            let visible_ids: Vec<String> = parsed
+                .iter()
+                .filter(|r| r.state.is_visible())
+                .map(|r| r.id.clone())
+                .collect();
+
+            let reply_counts = fetch_reply_counts_in_tx(tx, &article_id, &all_ids).await?;
+            let mut reaction_map = fetch_reaction_summaries_in_tx(
+                tx,
+                &visible_ids,
+                viewer_owned.as_ref().map(|v| v.id.as_str()),
+            )
+            .await?;
+
+            let viewer_ref = viewer_owned.as_ref();
+            let items: Vec<CommentItem> = parsed
+                .into_iter()
+                .map(|row| {
+                    let visible = row.state.is_visible();
+                    let exposed_user_id = match (viewer_ref, row.user_id) {
+                        (Some(v), Some(uid)) if v.is_admin() || v.id == uid => Some(uid),
+                        _ => None,
+                    };
+                    let summary = if visible {
+                        reaction_map.remove(&row.id).unwrap_or_default()
+                    } else {
+                        ReactionSummary::default()
+                    };
+                    let reply_count = reply_counts.get(&row.id).copied().unwrap_or(0);
+                    CommentItem {
+                        id: row.id,
+                        article_id: row.article_id,
+                        parent_id: row.parent_id,
+                        user_id: exposed_user_id,
+                        name: if visible {
+                            Some(
+                                row.user_name
+                                    .unwrap_or_else(|| DELETED_ACCOUNT_NAME.to_owned()),
+                            )
+                        } else {
+                            None
+                        },
+                        author_image: if visible { row.user_image } else { None },
+                        author: visible && row.user_is_owner,
+                        body: if visible { row.body } else { String::new() },
+                        state: row.state,
+                        created_at: row.created_at,
+                        updated_at: row.updated_at,
+                        reply_count,
+                        reactions: summary.reactions,
+                        my_reaction: summary.my_reaction,
+                    }
+                })
+                .collect();
+
+            let next_cursor = if has_more {
+                items
+                    .last()
+                    .map(|last| CommentCursor::new(last.created_at, last.id.clone()))
+            } else {
+                None
+            };
+            let next_cursor_token = next_cursor.as_ref().map(encode_cursor);
+
+            Ok(CommentPage {
+                items,
+                closed,
+                next_cursor,
+                next_cursor_token,
             })
-            .collect();
-
-        let next_cursor = if has_more {
-            items
-                .last()
-                .map(|last| CommentCursor::new(last.created_at, last.id.clone()))
-        } else {
-            None
-        };
-        let next_cursor_token = next_cursor.as_ref().map(encode_cursor);
-
-        Ok(CommentPage {
-            items,
-            closed,
-            next_cursor,
-            next_cursor_token,
         })
+        .await
     }
 
     /// Creates a new top-level comment or reply.
@@ -1698,35 +1721,73 @@ async fn validate_reply_parent_in_tx(
         return Ok(());
     };
 
+    const MAX_ANCESTOR_CTE_BATCH: u32 = 1024;
+
     let mut parent_depth: u32 = 0;
     let mut visited = HashSet::new();
     visited.insert(parent_id.to_owned());
 
-    while let Some(ancestor_id) = next_ancestor {
-        parent_depth = parent_depth.saturating_add(1);
-        if parent_depth.saturating_add(1) > limit {
+    while let Some(start_id) = next_ancestor {
+        if parent_depth.saturating_add(1) >= limit {
             return assert_reply_target(
                 Some((&parent_article_id, parent_state)),
                 article_id,
-                parent_depth,
+                parent_depth.saturating_add(1),
                 Some(limit),
             );
         }
-        if !visited.insert(ancestor_id.clone()) {
-            return Err(CommentsError::InvalidInput(
-                "Invalid reply ancestry cycle detected.".into(),
-            ));
-        }
-        let anc_row = db::query!(
+
+        let max_steps = i64::from(limit.saturating_sub(parent_depth).saturating_sub(1).min(MAX_ANCESTOR_CTE_BATCH));
+        let rows = db::query!(
             tx,
-            "SELECT \"parentId\" FROM \"comments\" WHERE \"id\" = {ancestor_id}"
+            "WITH RECURSIVE ancestors(\"id\", \"parentId\", \"depth\") AS (
+                 SELECT \"id\", \"parentId\", 1
+                 FROM \"comments\"
+                 WHERE \"id\" = {start_id}
+                 UNION ALL
+                 SELECT c.\"id\", c.\"parentId\", a.\"depth\" + 1
+                 FROM \"comments\" c
+                 INNER JOIN ancestors a ON c.\"id\" = a.\"parentId\"
+                 WHERE a.\"parentId\" IS NOT NULL AND a.\"depth\" < {max_steps}
+             )
+             SELECT \"id\", \"parentId\"
+             FROM ancestors
+             ORDER BY \"depth\" ASC"
         )
-        .select_one()
+        .select()
         .await?;
-        next_ancestor = match anc_row {
-            Some(r) => r.try_get("parentId")?,
-            None => None,
-        };
+
+        if rows.is_empty() {
+            parent_depth = parent_depth.saturating_add(1);
+            if !visited.insert(start_id) {
+                return Err(CommentsError::InvalidInput(
+                    "Invalid reply ancestry cycle detected.".into(),
+                ));
+            }
+            break;
+        }
+
+        let mut trailing_parent: Option<String> = None;
+        for anc_row in rows {
+            let anc_id: String = anc_row.try_get("id")?;
+            let anc_parent: Option<String> = anc_row.try_get("parentId")?;
+            parent_depth = parent_depth.saturating_add(1);
+            if parent_depth.saturating_add(1) > limit {
+                return assert_reply_target(
+                    Some((&parent_article_id, parent_state)),
+                    article_id,
+                    parent_depth,
+                    Some(limit),
+                );
+            }
+            if !visited.insert(anc_id) {
+                return Err(CommentsError::InvalidInput(
+                    "Invalid reply ancestry cycle detected.".into(),
+                ));
+            }
+            trailing_parent = anc_parent;
+        }
+        next_ancestor = trailing_parent;
     }
 
     assert_reply_target(
@@ -1737,14 +1798,20 @@ async fn validate_reply_parent_in_tx(
     )
 }
 
-async fn fetch_reply_counts(ids: &[String]) -> Result<HashMap<String, i64>, CommentsError> {
+async fn fetch_reply_counts_in_tx(
+    tx: &mut Transaction<'_>,
+    article_id: &str,
+    ids: &[String],
+) -> Result<HashMap<String, i64>, CommentsError> {
     if ids.is_empty() {
         return Ok(HashMap::new());
     }
     let rows = db::query!(
+        tx,
         "SELECT \"parentId\", COUNT(*) AS \"cnt\"
          FROM \"comments\"
-         WHERE \"parentId\" IN ({...ids})
+         WHERE \"articleId\" = {article_id}
+           AND \"parentId\" IN ({...ids})
          GROUP BY \"parentId\""
     )
     .select()
@@ -1759,7 +1826,8 @@ async fn fetch_reply_counts(ids: &[String]) -> Result<HashMap<String, i64>, Comm
     Ok(map)
 }
 
-async fn fetch_reaction_summaries_default(
+async fn fetch_reaction_summaries_in_tx(
+    tx: &mut Transaction<'_>,
     ids: &[String],
     viewer_id: Option<&str>,
 ) -> Result<HashMap<String, ReactionSummary>, CommentsError> {
@@ -1771,40 +1839,55 @@ async fn fetch_reaction_summaries_default(
         return Ok(map);
     }
 
-    let count_rows = db::query!(
-        "SELECT \"commentId\", \"emoji\", COUNT(*) AS \"cnt\"
-         FROM \"comment_reactions\"
-         WHERE \"commentId\" IN ({...ids})
-         GROUP BY \"commentId\", \"emoji\"
-         ORDER BY \"emoji\" ASC"
-    )
-    .select()
-    .await?;
-
-    for row in count_rows {
-        let comment_id: String = row.try_get("commentId")?;
-        let emoji: String = row.try_get("emoji")?;
-        let count: i64 = row.try_get("cnt")?;
-        if let Some(summary) = map.get_mut(&comment_id) {
-            summary.reactions.push(ReactionCount { emoji, count });
-        }
-    }
-
     if let Some(vid) = viewer_id {
-        let mine_rows = db::query!(
-            "SELECT \"commentId\", \"emoji\"
+        let rows = db::query!(
+            tx,
+            "SELECT \"commentId\", \"emoji\", COUNT(*) AS \"cnt\",
+                    COUNT(CASE WHEN \"userId\" = {vid} THEN 1 END) AS \"mine\"
              FROM \"comment_reactions\"
-             WHERE \"commentId\" IN ({...ids}) AND \"userId\" = {vid}"
+             WHERE \"commentId\" IN ({...ids})
+             GROUP BY \"commentId\", \"emoji\""
         )
         .select()
         .await?;
-        for row in mine_rows {
+
+        for row in rows {
             let comment_id: String = row.try_get("commentId")?;
             let emoji: String = row.try_get("emoji")?;
+            let count: i64 = row.try_get("cnt")?;
+            let mine: i64 = row.try_get("mine")?;
             if let Some(summary) = map.get_mut(&comment_id) {
-                summary.my_reaction = Some(emoji);
+                if mine > 0 {
+                    summary.my_reaction = Some(emoji.clone());
+                }
+                summary.reactions.push(ReactionCount { emoji, count });
             }
         }
+    } else {
+        let count_rows = db::query!(
+            tx,
+            "SELECT \"commentId\", \"emoji\", COUNT(*) AS \"cnt\"
+             FROM \"comment_reactions\"
+             WHERE \"commentId\" IN ({...ids})
+             GROUP BY \"commentId\", \"emoji\""
+        )
+        .select()
+        .await?;
+
+        for row in count_rows {
+            let comment_id: String = row.try_get("commentId")?;
+            let emoji: String = row.try_get("emoji")?;
+            let count: i64 = row.try_get("cnt")?;
+            if let Some(summary) = map.get_mut(&comment_id) {
+                summary.reactions.push(ReactionCount { emoji, count });
+            }
+        }
+    }
+
+    for summary in map.values_mut() {
+        summary
+            .reactions
+            .sort_unstable_by(|a, b| a.emoji.cmp(&b.emoji));
     }
 
     Ok(map)
@@ -1815,37 +1898,29 @@ async fn fetch_single_reaction_summary_in_tx(
     comment_id: &str,
     viewer_id: &str,
 ) -> Result<ReactionSummary, CommentsError> {
-    let count_rows = db::query!(
+    let rows = db::query!(
         tx,
-        "SELECT \"emoji\", COUNT(*) AS \"cnt\"
+        "SELECT \"emoji\", COUNT(*) AS \"cnt\",
+                COUNT(CASE WHEN \"userId\" = {viewer_id} THEN 1 END) AS \"mine\"
          FROM \"comment_reactions\"
          WHERE \"commentId\" = {comment_id}
-         GROUP BY \"emoji\"
-         ORDER BY \"emoji\" ASC"
+         GROUP BY \"emoji\""
     )
     .select()
     .await?;
 
-    let mut reactions = Vec::with_capacity(count_rows.len());
-    for row in count_rows {
-        reactions.push(ReactionCount {
-            emoji: row.try_get("emoji")?,
-            count: row.try_get("cnt")?,
-        });
+    let mut reactions = Vec::with_capacity(rows.len());
+    let mut my_reaction = None;
+    for row in rows {
+        let emoji: String = row.try_get("emoji")?;
+        let count: i64 = row.try_get("cnt")?;
+        let mine: i64 = row.try_get("mine")?;
+        if mine > 0 {
+            my_reaction = Some(emoji.clone());
+        }
+        reactions.push(ReactionCount { emoji, count });
     }
-
-    let mine_row = db::query!(
-        tx,
-        "SELECT \"emoji\" FROM \"comment_reactions\"
-         WHERE \"commentId\" = {comment_id} AND \"userId\" = {viewer_id}"
-    )
-    .select_one()
-    .await?;
-
-    let my_reaction = match mine_row {
-        Some(row) => Some(row.try_get("emoji")?),
-        None => None,
-    };
+    reactions.sort_unstable_by(|a, b| a.emoji.cmp(&b.emoji));
 
     Ok(ReactionSummary {
         reactions,

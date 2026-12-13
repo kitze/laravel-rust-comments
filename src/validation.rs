@@ -80,7 +80,8 @@ pub const QUICK_REACTIONS: &[QuickReaction] = &[
 fn link_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"(?i)https?://|www\.").expect("link detection regex is statically valid")
+        Regex::new(r"(?i)https?://(?:www\.)?|www\.")
+            .expect("link detection regex is statically valid")
     })
 }
 
@@ -118,8 +119,8 @@ pub(crate) fn validate_identifier(field: &str, value: &str) -> Result<String, Co
     Ok(value.to_owned())
 }
 
-/// Counts case-insensitive link prefixes (`http://`, `https://`, `www.`) in `body`, matching
-/// `/https?:\/\/|www\./gi`.
+/// Counts case-insensitive link occurrences (`http://`, `https://`, `www.`) in `body`, counting
+/// `https://www.example.com` as a single link.
 #[must_use]
 pub fn count_links(body: &str) -> usize {
     link_regex().find_iter(body).count()
@@ -408,14 +409,19 @@ pub fn encode_cursor(cursor: &CommentCursor) -> String {
     URL_SAFE_NO_PAD.encode(json)
 }
 
-/// Validates that a pagination cursor timestamp falls within `1970-01-01..=9999-12-31` UTC,
-/// guaranteeing compatibility with PostgreSQL `TIMESTAMP(3)` bounds and SQLite lexicographical
-/// ordering.
+/// Validates that a pagination cursor timestamp falls within `1970-01-01..=9999-12-31` UTC and
+/// uses exact millisecond precision, guaranteeing compatibility with PostgreSQL `TIMESTAMP(3)`
+/// bounds, SQLite lexicographical ordering, and exact keyset pagination boundaries.
 pub(crate) fn validate_cursor_timestamp(ts: Timestamp) -> Result<(), CommentsError> {
     let year = Offset::UTC.to_datetime(ts).year();
     if !(1970..=9999).contains(&year) {
         return Err(CommentsError::InvalidInput(
             "Invalid pagination cursor.".into(),
+        ));
+    }
+    if ts.as_nanosecond().rem_euclid(1_000_000) != 0 {
+        return Err(CommentsError::InvalidInput(
+            "Pagination cursor must use millisecond precision.".into(),
         ));
     }
     Ok(())

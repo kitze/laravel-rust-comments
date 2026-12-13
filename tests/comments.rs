@@ -1218,3 +1218,177 @@ async fn prunes_expired_rate_limit_buckets_and_rejects_ancient_direct_cursors(
 
     Ok(())
 }
+
+#[test]
+fn counts_www_with_scheme_as_single_link_and_rejects_submillisecond_cursors() {
+    assert_eq!(count_links("https://www.example.com"), 1);
+    assert_eq!(count_links("http://www.a.test www.b.test"), 2);
+    assert!(validate_comment_body("https://www.a.test https://www.b.test").is_ok());
+    assert!(validate_comment_body("https://www.a.test https://www.b.test www.c.test").is_err());
+
+    let subms: Timestamp = "2026-12-05T12:00:00.123500Z".parse().unwrap();
+    let encoded = encode_cursor(&CommentCursor::new(subms, "c1"));
+    assert!(matches!(
+        decode_cursor(&encoded),
+        Err(CommentsError::InvalidInput(_))
+    ));
+}
+
+#[laravel::test(app = create)]
+async fn rejects_submillisecond_cursors_in_listings_and_cascades_sqlite_fks(
+    app: Application,
+) -> laravel::Result<()> {
+    let service = app.resolve::<CommentsService>().await;
+    setup_schema(&service).await?;
+    let conn = db::default_connection()?;
+    conn.query("PRAGMA foreign_keys = ON").statement().await?;
+
+    seed_user(SeedUser::admin("admin-1", "Admin", "admin@test.com")).await?;
+    seed_user(SeedUser::user("u1", "Alice", "a@test.com")).await?;
+
+    let subms_cursor = CommentCursor::new("2026-12-05T12:00:00.123500Z".parse().unwrap(), "c1");
+    assert!(matches!(
+        service
+            .list_comments(ARTICLE_A, Some(&subms_cursor), None)
+            .await,
+        Err(CommentsError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        service.list_reports("admin-1", Some(&subms_cursor)).await,
+        Err(CommentsError::InvalidInput(_))
+    ));
+
+    // Create comment, reaction, and report for u1, then rename u1 -> u1-renamed and verify CASCADE.
+    let c = service
+        .create_comment("u1", &CreateCommentInput::new(ARTICLE_A, "Cascade test"))
+        .await?;
+    service.toggle_reaction("u1", ARTICLE_A, &c.id, "🔥").await?;
+    service
+        .report_comment("u1", &ReportCommentInput::new(ARTICLE_A, &c.id, "Test"))
+        .await?;
+
+    db::query!("UPDATE \"users\" SET \"id\" = 'u1-renamed' WHERE \"id\" = 'u1'")
+        .update()
+        .await?;
+
+    let listed = service
+        .list_comments(ARTICLE_A, None, Some(&CommentViewer::user("u1-renamed")))
+        .await?;
+    assert_eq!(listed.items.len(), 1);
+    assert_eq!(listed.items[0].user_id.as_deref(), Some("u1-renamed"));
+    assert_eq!(listed.items[0].my_reaction.as_deref(), Some("🔥"));
+    assert_eq!(listed.items[0].reactions.len(), 1);
+    assert_eq!(listed.items[0].reactions[0].emoji, "🔥");
+    assert_eq!(listed.items[0].reactions[0].count, 1);
+
+    let reports = service.list_reports("admin-1", None).await?;
+    assert_eq!(reports.items.len(), 1);
+    assert_eq!(reports.items[0].user_id, "u1-renamed");
+
+    Ok(())
+}
+
+#[laravel::test(app = create)]
+async fn schema_creation_rolls_back_atomically_on_late_ddl_failure(
+    app: Application,
+) -> laravel::Result<()> {
+    let service = app.resolve::<CommentsService>().await;
+    let conn = db::default_connection()?;
+    // Create a view named community_limits so CREATE INDEX ON "community_limits" fails late in DDL.
+    conn.query("CREATE VIEW \"community_limits\" AS SELECT 1 AS \"expiresAt\"")
+        .statement()
+        .await?;
+
+    let err = service.create_schema_if_not_exists().await;
+    assert!(err.is_err());
+
+    // Earlier tables from the failed DDL transaction must have rolled back.
+    let tables: i64 = db::query!(
+        "SELECT COUNT(*) AS cnt FROM sqlite_master WHERE type = 'table' AND name IN ('comment_threads', 'comments', 'comment_reactions', 'comment_reports')"
+    )
+    .scalar()
+    .await?
+    .unwrap_or(0);
+    assert_eq!(tables, 0);
+
+    Ok(())
+}
+
+fn create_depth_5() -> Application {
+    build_app(&[("COMMENTS_MAX_REPLY_DEPTH", "5")])
+}
+
+#[laravel::test(app = create_depth_5)]
+async fn validates_deep_reply_chain_and_detects_ancestry_cycle_via_cte(
+    app: Application,
+) -> laravel::Result<()> {
+    let service = app.resolve::<CommentsService>().await;
+    setup_schema(&service).await?;
+    seed_user(SeedUser::user("u1", "Alice", "a@test.com")).await?;
+
+    let mut parent_id = service
+        .create_comment("u1", &CreateCommentInput::new(ARTICLE_A, "Depth 0"))
+        .await?
+        .id;
+    let mut chain = vec![parent_id.clone()];
+    for depth in 1..=5 {
+        let reply = service
+            .create_comment(
+                "u1",
+                &CreateCommentInput::reply(ARTICLE_A, &parent_id, format!("Depth {depth}")),
+            )
+            .await?;
+        parent_id = reply.id.clone();
+        chain.push(parent_id.clone());
+    }
+
+    // Depth 6 must be rejected.
+    assert!(matches!(
+        service
+            .create_comment(
+                "u1",
+                &CreateCommentInput::reply(ARTICLE_A, &parent_id, "Depth 6 rejected"),
+            )
+            .await,
+        Err(CommentsError::InvalidInput(_))
+    ));
+
+    // Introduce a synthetic cycle (depth0 -> depth1 -> depth0) and verify cycle detection triggers.
+    let c0 = &chain[0];
+    let c1 = &chain[1];
+    db::query!("UPDATE \"comments\" SET \"parentId\" = {c1} WHERE \"id\" = {c0}")
+        .update()
+        .await?;
+    let cycle_err = service
+        .create_comment(
+            "u1",
+            &CreateCommentInput::reply(ARTICLE_A, c1, "Reply to cycle"),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(cycle_err, CommentsError::InvalidInput(_)));
+    assert!(cycle_err.to_string().contains("cycle"));
+
+    // Verify EXPLAIN QUERY PLAN for reply-count query uses the composite index.
+    let plan_rows = db::query!(
+        "EXPLAIN QUERY PLAN
+         SELECT \"parentId\", COUNT(*) AS \"cnt\"
+         FROM \"comments\"
+         WHERE \"articleId\" = {ARTICLE_A}
+           AND \"parentId\" IN ({c0}, {c1})
+         GROUP BY \"parentId\""
+    )
+    .select()
+    .await?;
+    let plan_text: String = plan_rows
+        .iter()
+        .filter_map(|r| r.try_get::<String>("detail").ok())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        plan_text.contains("comments_articleId_parentId_createdAt_id_idx"),
+        "expected composite index in query plan, got: {plan_text}"
+    );
+
+    Ok(())
+}
